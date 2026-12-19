@@ -1,0 +1,21 @@
+[package]
+name = "pyjson"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "JSON text exactly as Python's json.dumps(indent=n, ensure_ascii=False) writes it, and Python's str() and truthiness of a JSON value"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
