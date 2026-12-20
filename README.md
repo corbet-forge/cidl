@@ -13,6 +13,7 @@ The packages are the members of one Cargo workspace, each in a directory of its 
 |---|---|---|
 | `pyjson` | library | JSON text exactly as Python's `json.dumps` writes it (`indent`, `sort_keys`, `ensure_ascii`, float `repr`), so a file written by a former Python tool and by its port are the same bytes; Python's `str()`, `repr()`, truthiness and `splitlines` of a JSON value |
 | `cliargs` | library | a small option parser: `--name value`, `--name=value`, flags, positional arguments (`-` is one), `--help`; an unknown option or a missing value is an error text |
+| `cfrgl` | library | shared primitives of cfrg: errors, the explicit environment, the interruption flag, bounded command execution. Moved here from the cfrg repository. |
 
 ```text
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
