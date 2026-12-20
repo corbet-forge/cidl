@@ -24,3 +24,5 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 --test roundtrip` checks that each is read and written back byte for byte.
 
 CI is declared once, in `.ci/ccid.toml`; the adapters are rendered by `ccid render`.
+
+The libraries are released on the forge only (a tag, a record and the package file on the forge release); consumers take them as git dependencies by revision.

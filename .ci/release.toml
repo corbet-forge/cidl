@@ -1,0 +1,33 @@
+schema = 1
+
+[[program]]
+name = "pyjson"
+kind = "library"
+version = "pyjson/Cargo.toml"
+build = ["ccid", "check", "--repo", ".", "--check", "pack"]
+channels = []
+packages = [{ registry = "forge", file = "pyjson-{version}.crate" }]
+
+[[program]]
+name = "cliargs"
+kind = "library"
+version = "cliargs/Cargo.toml"
+build = ["ccid", "check", "--repo", ".", "--check", "pack"]
+channels = []
+packages = [{ registry = "forge", file = "cliargs-{version}.crate" }]
+
+[[program]]
+name = "pinfile"
+kind = "library"
+version = "pinfile/Cargo.toml"
+build = ["ccid", "check", "--repo", ".", "--check", "pack"]
+channels = []
+packages = [{ registry = "forge", file = "pinfile-{version}.crate" }]
+
+[[program]]
+name = "cfrgl"
+kind = "library"
+version = "cfrgl/Cargo.toml"
+build = ["ccid", "check", "--repo", ".", "--check", "pack"]
+channels = []
+packages = [{ registry = "forge", file = "cfrgl-{version}.crate" }]
