@@ -129,6 +129,13 @@ impl Pin {
                 "{label}: the upstream name {name:?} holds no placeholder for the pin to fill: a pin given with a name that holds no placeholder does nothing"
             )));
         }
+        // The resolved name is one file of an upstream release, written into a directory
+        // of ours: a separator or a bare `.`/`..` would name another place.
+        if resolved.contains(['/', '\\']) || resolved == "." || resolved == ".." {
+            return Err(Error::new(format!(
+                "{label}: the upstream name {name:?} resolves to {resolved:?}, which is not a plain file name (no / or \\, not . or ..)"
+            )));
+        }
         Ok(resolved)
     }
 }
@@ -412,6 +419,18 @@ pub const BAD_EXAMPLES: &[(&str, &str, &str)] = &[
     ("stray closing brace alone", "version=4.51\n", "x-}.tgz"),
     ("empty placeholder", "version=4.51\n", "x-{}.tgz"),
     ("pin with no placeholder", "version=4.51\n", "x-4.51.tgz"),
+    ("name with a slash", "version=4.51\n", "dir/x-{version}.tgz"),
+    (
+        "value that adds a slash",
+        "version=4.51/../x\n",
+        "x-{version}.tgz",
+    ),
+    ("name resolving to ..", "version=..\n", "{version}"),
+    (
+        "name with a backslash",
+        "version=4.51\n",
+        "dir\\x-{version}.tgz",
+    ),
 ];
 
 /// Expected message fragments, parallel to [`BAD_EXAMPLES`]: entry `i` must
@@ -458,6 +477,10 @@ pub const BAD_EXPECTED: &[&str] = &[
     "stray }",
     "empty placeholder {}",
     "holds no placeholder",
+    "not a plain file name",
+    "not a plain file name",
+    "not a plain file name",
+    "not a plain file name",
 ];
 
 /// A pin file and upstream name the rules accept: `version` and `patch_level`
