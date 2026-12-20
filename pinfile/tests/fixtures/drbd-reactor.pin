@@ -1,0 +1,10 @@
+# The drbd-reactor build of a ck8s release (.ci/release-build.sh reads this file): LINBIT's DRBD event daemon and its control tool,
+# the upstream tag's source archive, and the patches of this directory that are applied to it, in this order. `version` names the
+# asset (drbd-reactor-<version>-linux-amd64.tar.gz). To move to another upstream tag: change `version`, `source_url` and
+# `source_sha256` (the sha256 of the archive at that address) together, check the patches still apply, and release.
+version=1.9.0
+source_url=https://codeload.github.com/LINBIT/drbd-reactor/tar.gz/refs/tags/v1.9.0
+source_sha256=dddc2d14b48c86bd7ff1583433834342244774bfd11668bb82db6243d6e4b1f5
+# ctlauthors: current rustc denies clap 2's `crate_authors!` expansion (implicit autoref of a raw pointer); the authors are static
+# upstream metadata (Cargo.toml), so the patch names them directly. `--version` output is unchanged apart from the separator.
+patches="ctlauthors"

@@ -1,0 +1,19 @@
+[package]
+name = "pinfile"
+version = "0.1.0"
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+edition = "2021"
+publish = false
+description = "The pin files the release tools read: one strict parser and name resolution shared by cidr and ccid"
+
+[lib]
+path = "src/lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

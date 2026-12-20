@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pyjson", "cliargs", "cfrgl"]
+members = ["pyjson", "cliargs", "cfrgl", "pinfile"]
 
 [workspace.package]
 edition = "2021"
