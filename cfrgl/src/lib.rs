@@ -1,6 +1,8 @@
 //! cfrgl: the shared primitives of cfrg: the error and result types, the explicit environment, the one
 //! interruption flag, bounded command execution (`process`), append-only journals of lines (`journal`) and the source
 //! revision this build carries.
+//!
+//! `process` and `hmac` are features, on by default, and carry the dependencies beyond serde_json.
 
 #![forbid(unsafe_code)]
 
@@ -13,8 +15,10 @@ pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub type Environment = BTreeMap<OsString, OsString>;
 
+#[cfg(feature = "hmac")]
 pub mod hmac;
 pub mod journal;
+#[cfg(feature = "process")]
 pub mod process;
 
 pub fn failure(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {

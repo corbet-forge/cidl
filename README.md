@@ -20,7 +20,8 @@ The packages are the members of one Cargo workspace, each in a directory of its 
 through `<journal>.lock`, a failed write is cut off again, a last line a writer never finished is moved to
 `<journal>.torn` with a warning, a damaged line is reported with its number while the others are read, rotation moves only
 the journal, and numbering, syncing and a limit on the wait for the lock are the caller's choice. Its module text says what
-holds and what does not. The tests kill and refuse writers at every byte and run twenty of them at once; they run on Linux.
+holds and what does not. A crate that wants the journal alone takes `cfrgl` with `default-features = false`, which leaves
+`process` and `hmac` and their dependencies out. The tests kill and refuse writers at every byte and run twenty of them at once; they run on Linux.
 The module compiles for macOS and Windows and has not been run there.
 
 ```text
