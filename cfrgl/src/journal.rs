@@ -484,8 +484,9 @@ impl Locked<'_> {
     ///
     /// The next number is what `<journal>.seq` says or one past the last numbered line, whichever is larger, and 1 when
     /// neither says anything, so it goes on after a rotation and after a lost `.seq`. It is noted in `.seq` before the line
-    /// is written: no number is given twice, and a failed or killed append leaves a gap. (Across a power cut that holds for
-    /// a state journal; a log journal can lose line and number together.)
+    /// is written: no number is given twice, and a failed or killed append leaves a gap. Two things end that: `.seq` removed
+    /// while the journal holds no numbered line (after a rotation) starts the numbers again, and a log journal can lose line
+    /// and number together in a power cut.
     pub fn append_numbered<L: AsRef<[u8]>, E: fmt::Display>(
         &mut self,
         number_of: impl Fn(&[u8]) -> Option<u64>,
