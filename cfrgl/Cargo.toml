@@ -3,7 +3,7 @@ name = "cfrgl"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "Shared primitives of cfrg: errors, the explicit environment, the interruption flag, bounded command execution"
+description = "Shared primitives of cfrg: errors, the explicit environment, the interruption flag, bounded command execution, journals of lines"
 repository.workspace = true
 
 [features]
@@ -17,6 +17,11 @@ sha2.workspace = true
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "11.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 tokio = { version = "1", features = ["rt", "process", "io-util", "time"] }
+
+# For the journal's tests only: a writer that limits its own file size, so that it is killed or refused at an exact byte.
+# Already in the lock file, through process-wrap.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", default-features = false, features = ["process", "resource", "signal"] }
 
 [lints]
 workspace = true

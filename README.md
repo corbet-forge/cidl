@@ -13,8 +13,15 @@ The packages are the members of one Cargo workspace, each in a directory of its 
 |---|---|---|
 | `pyjson` | library | JSON text exactly as Python's `json.dumps` writes it (`indent`, `sort_keys`, `ensure_ascii`, float `repr`), so a file written by a former Python tool and by its port are the same bytes; Python's `str()`, `repr()`, truthiness and `splitlines` of a JSON value |
 | `cliargs` | library | a small option parser: `--name value`, `--name=value`, flags, positional arguments (`-` is one), `--help`; an unknown option or a missing value is an error text |
-| `cfrgl` | library | shared primitives of cfrg: errors, the explicit environment, the interruption flag, bounded command execution. Moved here from the cfrg repository. |
+| `cfrgl` | library | shared primitives of cfrg: errors, the explicit environment, the interruption flag, bounded command execution (moved here from the cfrg repository), and `journal`: append-only journals of lines |
 | `pinfile` | library | the pin files the release tools read: one strict parser (`KEY=VALUE` lines, quoted values, no duplicates, no empty values) and the resolution of an upstream bundle's name from it, shared by cidr and ccid |
+
+`cfrgl::journal` is the one writer and reader of a journal of lines that several processes append to: writers take turns
+through `<journal>.lock`, a failed write is cut off again, a last line a writer never finished is moved to
+`<journal>.torn` with a warning, a damaged line is reported with its number while the others are read, rotation moves only
+the journal, and numbering, syncing and a limit on the wait for the lock are the caller's choice. Its module text says what
+holds and what does not. The tests kill and refuse writers at every byte and run twenty of them at once; they run on Linux.
+The module compiles for macOS and Windows and has not been run there.
 
 ```text
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test

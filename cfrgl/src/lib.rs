@@ -1,5 +1,6 @@
 //! cfrgl: the shared primitives of cfrg: the error and result types, the explicit environment, the one
-//! interruption flag, bounded command execution (`process`) and the source revision this build carries.
+//! interruption flag, bounded command execution (`process`), append-only journals of lines (`journal`) and the source
+//! revision this build carries.
 
 #![forbid(unsafe_code)]
 
@@ -13,6 +14,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 pub type Environment = BTreeMap<OsString, OsString>;
 
 pub mod hmac;
+pub mod journal;
 pub mod process;
 
 pub fn failure(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
