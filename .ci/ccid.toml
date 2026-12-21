@@ -13,15 +13,20 @@ jobs = ["verify"]
 kind = "cargo"
 workspace = true
 
+# `journal` is meant to be taken alone (`default-features = false`): that stays true only while this holds it.
+[checks.journal-alone]
+kind = "commands"
+commands = [["bash", ".ci/journal-alone.sh"]]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["test"]
+checks = ["test", "journal-alone"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
-# The release of cidl is cut by cidr's release flow (.ci/release.toml; forge release only, no registry):
-# the package file of one library, built only when a release is dispatched.
+# The release of cidl is cut by cidr's release flow (.ci/release.toml): the package file of one library, built only when a
+# release is dispatched. cfrgl's goes to crates.io as well as to the forge release.
 [checks.pack]
 kind = "commands"
 commands = [["bash", ".ci/release-pack.sh"]]
