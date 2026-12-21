@@ -3,7 +3,7 @@ name = "cfrgl"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-description = "Shared primitives of cfrg: errors, the explicit environment, the interruption flag, bounded command execution, journals of lines"
+description = "Append-only journals of lines written by several processes, bounded command execution, and the small shared parts of the cfrg tools"
 repository.workspace = true
 
 # A crate that only keeps journals takes cfrgl with `default-features = false`: `journal` needs serde_json and no more.

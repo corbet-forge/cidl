@@ -24,10 +24,11 @@ build = ["ccid", "check", "--repo", ".", "--check", "pack"]
 channels = []
 packages = [{ registry = "forge", file = "pinfile-{version}.crate" }]
 
+# Published crates depend on cfrgl, so it goes to crates.io as well. A package file is a file of the forge release too.
 [[program]]
 name = "cfrgl"
 kind = "library"
 version = "cfrgl/Cargo.toml"
 build = ["ccid", "check", "--repo", ".", "--check", "pack"]
-channels = []
-packages = [{ registry = "forge", file = "cfrgl-{version}.crate" }]
+channels = ["crates"]
+packages = [{ name = "cfrgl", registry = "crates", file = "cfrgl-{version}.crate" }]

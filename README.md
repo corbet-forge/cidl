@@ -33,4 +33,6 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
 CI is declared once, in `.ci/ccid.toml`; the adapters are rendered by `ccid render`.
 
-The libraries are released on the forge only (a tag, a record and the package file on the forge release); consumers take them as git dependencies by revision.
+The libraries are released on the forge (a tag, a record and the package file on the forge release) and taken as git
+dependencies by revision. `cfrgl` also declares a crates.io package, because published crates depend on it; it has its own
+[README](cfrgl/README.md).

@@ -21,6 +21,11 @@ pub mod journal;
 #[cfg(feature = "process")]
 pub mod process;
 
+/// The examples of the README are compiled and run with the tests.
+#[cfg(all(doctest, unix, feature = "process"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
+
 pub fn failure(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Sync> {
     io::Error::other(message.into()).into()
 }
