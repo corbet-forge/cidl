@@ -678,7 +678,7 @@ fn a_number_is_noted_before_its_line_is_written() {
     };
     assert_eq!(acknowledged(&numbered.run(&journal)), [0]);
     // Room for the number file, none for another line: the write fails after the number is taken, as it does for a
-    // writer that dies with its line on the way. A rotation then takes the lines away, and only `.seq` knows.
+    // writer that dies with its line on the way.
     let output = Writer {
         file_size: Some(bytes(&journal).len() as u64),
         refused: true,
@@ -687,15 +687,46 @@ fn a_number_is_noted_before_its_line_is_written() {
     .run(&journal);
     assert!(refusal(&output).unwrap().starts_with("append to "));
     let log = Journal::log(&journal);
+    let next = || {
+        log.lock()
+            .unwrap()
+            .append_numbered(number_of, |seq| {
+                Ok::<_, Error>(format!(r#"{{"seq":{seq}}}"#))
+            })
+            .unwrap()
+    };
+    assert_eq!(next(), 3, "`.seq` is ahead of the last line, which says 1");
+    // A rotation takes the lines away, and only `.seq` knows.
     assert!(log.lock().unwrap().rotate_to(dir.file("old")).unwrap());
-    let next = log
+    assert_eq!(next(), 4);
+}
+
+/// Refuses to be called while somebody else could not get a turn.
+fn take_a_turn(journal: &Path) -> Result<(), Error> {
+    Journal::log(journal)
+        .lock_limit(Duration::ZERO)
         .lock()
-        .unwrap()
-        .append_numbered(number_of, |seq| {
-            Ok::<_, Error>(format!(r#"{{"seq":{seq}}}"#))
+        .map(drop)
+}
+
+#[test]
+fn a_reader_holds_up_no_writer_while_it_parses_and_warns() {
+    let dir = Dir::new("parsing");
+    let journal = dir.file("journal.jsonl");
+    fs::write(&journal, "{\"n\":1}\nnot a record\n").unwrap();
+    take_a_turn(&journal).unwrap();
+    let read = Journal::state(&journal)
+        .on_warning(|warning| {
+            if let Warning::Damaged { journal, .. } = warning {
+                take_a_turn(journal).expect("a turn while the reader warns");
+            }
+        })
+        .read(|line| {
+            take_a_turn(&journal).expect("a turn while the reader parses");
+            object(line)
         })
         .unwrap();
-    assert_eq!(next, 3, "a gap, not the same number again");
+    assert_eq!((read.records.len(), read.damaged.len()), (1, 1));
 }
 
 #[test]

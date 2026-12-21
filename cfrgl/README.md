@@ -42,7 +42,8 @@ appends without anybody in between, can number its lines and can rotate the file
 
 What holds when every writer of a journal goes through this module:
 
-- Writers take turns through `<journal>.lock`, an empty file that stays beside the journal.
+- Writers take turns through `<journal>.lock`, an empty file that stays beside the journal. Nobody may clean it up:
+  removing it while it is held lets a second writer in.
 - `Ok` means the line is in the journal. After an `Err` nothing of it stays: what arrived is cut off again.
 - A last line that was never finished is not read as a record. Readers leave it and warn; the next writer moves it to
   `<journal>.torn`. A last line that lacks only its newline and is a whole JSON object or array is a record

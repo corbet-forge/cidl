@@ -2,7 +2,8 @@
 //!
 //! Beside a journal (beside the file its path leads to, so that every name of one journal meets there) stand
 //!
-//! - `<journal>.lock`, an empty file writers and readers take turns through. It is never removed.
+//! - `<journal>.lock`, an empty file writers and readers take turns through. It is never removed, and nobody may clean it
+//!   up: a lock file removed while it is held lets a second writer in at once.
 //! - `<journal>.torn`, the unfinished lines that were moved out of the journal, if there ever were any.
 //! - `<journal>.seq`, the next number as decimal text, for a numbered journal only.
 //!
@@ -285,7 +286,8 @@ impl Journal {
         self
     }
 
-    /// Take the warnings, which are otherwise printed on standard error.
+    /// Take the warnings, which are otherwise printed on standard error. Those of a writer are given within its turn: a
+    /// function that does not return, or a standard error nobody empties, holds up the other writers.
     #[must_use]
     pub fn on_warning(mut self, warn: fn(&Warning<'_>)) -> Self {
         self.warn = warn;
@@ -298,24 +300,28 @@ impl Journal {
         &self.path
     }
 
-    /// Read every line, under the lock shared with other readers. A journal that does not exist is empty; reading makes and
-    /// changes nothing.
+    /// Read every line. The bytes are read under the lock shared with other readers, which is let go before the first line
+    /// is parsed: neither a slow parser nor a standard error nobody empties holds up a writer. A journal that does not
+    /// exist is empty; reading makes and changes nothing.
     pub fn read<T, E: fmt::Display>(
         &self,
         parse: impl FnMut(&[u8]) -> std::result::Result<T, E>,
     ) -> Result<Contents<T>> {
         let path = resolve(&self.path);
-        let lock_path = beside(&path, ".lock");
-        // No lock file means that no writer of this module has been here.
-        let _lock = match File::open(&lock_path) {
-            Ok(file) => {
-                self.take(&file, true, &lock_path)?;
-                Some(file)
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(io_error("open", &lock_path)(error)),
+        let bytes = {
+            let lock_path = beside(&path, ".lock");
+            // No lock file means that no writer of this module has been here.
+            let _shared = match File::open(&lock_path) {
+                Ok(file) => {
+                    self.take(&file, true, &lock_path)?;
+                    Some(Held(file))
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(io_error("open", &lock_path)(error)),
+            };
+            read_all(&path)?
         };
-        let contents = self.parse(&path, parse)?;
+        let contents = self.contents(&bytes, parse);
         if contents.unfinished > 0 {
             (self.warn)(&Warning::Unfinished {
                 journal: &self.path,
@@ -328,11 +334,11 @@ impl Journal {
     /// Take the writers' turn, held until the value is dropped: to read, decide and append with nobody in between. Makes
     /// the missing directories and the lock file.
     pub fn lock(&self) -> Result<Locked<'_>> {
-        make_parent(&self.path)?;
+        make_parent(&self.path, self.synced)?;
         let mut path = resolve(&self.path);
         // A link can lead into a directory that does not exist yet.
         if path.parent().is_some_and(|dir| !dir.exists()) {
-            make_parent(&path)?;
+            make_parent(&path, self.synced)?;
             path = resolve(&self.path);
         }
         let lock_path = beside(&path, ".lock");
@@ -347,7 +353,7 @@ impl Journal {
         Ok(Locked {
             journal: self,
             path,
-            _lock: lock,
+            _lock: Held(lock),
         })
     }
 
@@ -358,12 +364,14 @@ impl Journal {
 
     fn take(&self, lock: &File, shared: bool, path: &Path) -> Result<()> {
         let Some(limit) = self.limit else {
-            let taken = if shared {
-                lock.lock_shared()
-            } else {
-                lock.lock()
-            };
-            return taken.map_err(io_error("lock", path));
+            return uninterrupted(|| {
+                if shared {
+                    lock.lock_shared()
+                } else {
+                    lock.lock()
+                }
+            })
+            .map_err(io_error("lock", path));
         };
         // A limit too far off to be a point in time is none.
         let deadline = Instant::now().checked_add(limit);
@@ -391,17 +399,12 @@ impl Journal {
         }
     }
 
-    /// The lines of the file at `path`; the caller holds a lock where there is one.
-    fn parse<T, E: fmt::Display>(
+    /// The lines of a journal's bytes.
+    fn contents<T, E: fmt::Display>(
         &self,
-        path: &Path,
+        bytes: &[u8],
         mut parse: impl FnMut(&[u8]) -> std::result::Result<T, E>,
-    ) -> Result<Contents<T>> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(io_error("read", path)(error)),
-        };
+    ) -> Contents<T> {
         let mut contents = Contents {
             records: Vec::new(),
             lines: Vec::new(),
@@ -439,7 +442,19 @@ impl Journal {
                 }
             }
         }
-        Ok(contents)
+        contents
+    }
+}
+
+/// A lock that is let go when this is dropped. Closing the file is not enough: a child forked while the lock is held shares
+/// it until it runs its program.
+#[derive(Debug)]
+struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Nothing is left to do about a refusal; closing the file, which follows, lets go too.
+        let _ = self.0.unlock();
     }
 }
 
@@ -449,7 +464,7 @@ impl Journal {
 pub struct Locked<'a> {
     journal: &'a Journal,
     path: PathBuf,
-    _lock: File,
+    _lock: Held,
 }
 
 /// The journal open for one append.
@@ -468,13 +483,14 @@ impl Locked<'_> {
         &self.path
     }
 
-    /// As [`Journal::read`], within this turn. An unfinished last line is counted but not warned about here: the next
+    /// As [`Journal::read`], within this turn: the lock stays, so the parser and the warnings run inside the turn and hold up
+    /// the other writers for as long as they take. An unfinished last line is counted but not warned about here: the next
     /// append moves it aside and says so.
     pub fn read<T, E: fmt::Display>(
         &self,
         parse: impl FnMut(&[u8]) -> std::result::Result<T, E>,
     ) -> Result<Contents<T>> {
-        self.journal.parse(&self.path, parse)
+        Ok(self.journal.contents(&read_all(&self.path)?, parse))
     }
 
     /// As [`Journal::append`], within this turn.
@@ -581,7 +597,7 @@ impl Locked<'_> {
         let open = open_tail(&mut file, length).map_err(failed())?.is_some();
         let written = file
             .write_all(&framed(open, tail))
-            .and_then(|()| file.sync_all())
+            .and_then(|()| sync(&file, &aside))
             .and_then(|()| match length {
                 0 => sync_parent(&aside),
                 _ => Ok(()),
@@ -606,7 +622,7 @@ impl Locked<'_> {
             .file
             .write_all(&framed(ready.open, line))
             .and_then(|()| match synced {
-                true => sync_line(&ready.file),
+                true => sync(&ready.file, &self.path),
                 false => Ok(()),
             })
             // The first line of a file: the name must be on the disk as well.
@@ -633,7 +649,7 @@ impl Locked<'_> {
             let mut file = File::create(&part)?;
             file.write_all(format!("{next}\n").as_bytes())?;
             if synced {
-                file.sync_data()?;
+                sync(&file, &part)?;
             }
             fs::rename(&part, seed)?;
             if synced {
@@ -680,13 +696,32 @@ fn open_to_append(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// The sync of an appended line.
-fn sync_line(file: &File) -> io::Result<()> {
+/// Put the bytes and the length of the file at `path`, open as `file`, on the disk.
+fn sync(file: &File, path: &Path) -> io::Result<()> {
     #[cfg(test)]
-    if tests::SYNC_FAILS.take() {
-        return Err(io::Error::other("sync refused by the test"));
-    }
+    tests::syncing(path)?;
+    #[cfg(not(test))]
+    let _ = path;
     file.sync_data()
+}
+
+/// `lock` is not taken up again by the system after a signal whose handler does not ask for that.
+fn uninterrupted(mut lock: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    loop {
+        match lock() {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            taken => return taken,
+        }
+    }
+}
+
+/// The bytes of a journal; a missing one is empty.
+fn read_all(path: &Path) -> Result<Vec<u8>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(io_error("read", path)(error)),
+    }
 }
 
 /// Cut a file to `length`, through a handle of its own: one opened to append may not shorten on every system.
@@ -694,7 +729,7 @@ fn cut(path: &Path, length: u64, synced: bool) -> io::Result<()> {
     let file = OpenOptions::new().write(true).open(path)?;
     file.set_len(length)?;
     if synced {
-        file.sync_all()?;
+        sync(&file, path)?;
     }
     Ok(())
 }
@@ -790,15 +825,29 @@ fn parent(path: &Path) -> &Path {
     }
 }
 
-fn make_parent(path: &Path) -> Result<()> {
+/// Make the missing directories of a journal; for a state journal their names are put on the disk as well.
+fn make_parent(path: &Path, synced: bool) -> Result<()> {
     let dir = parent(path);
-    fs::create_dir_all(dir).map_err(io_error("create", dir))
+    // What is missing, deepest first.
+    let missing: Vec<&Path> = dir
+        .ancestors()
+        .take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists())
+        .collect();
+    fs::create_dir_all(dir).map_err(io_error("create", dir))?;
+    if synced {
+        for made in missing.into_iter().rev() {
+            sync_parent(made).map_err(io_error("sync the directory of", made))?;
+        }
+    }
+    Ok(())
 }
 
 /// Put the name of a new or moved file on the disk. A file system that cannot sync a directory at all says so; there is
 /// nothing to wait for there.
 #[cfg(unix)]
 fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    tests::syncing(parent(path))?;
     match File::open(parent(path))?.sync_all() {
         Err(error)
             if matches!(
@@ -821,33 +870,154 @@ fn sync_parent(_: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     thread_local! {
-        /// Makes the next sync of an appended line fail, on this thread.
-        pub(super) static SYNC_FAILS: Cell<bool> = const { Cell::new(false) };
+        /// What was synced on this thread, in order.
+        static SYNCED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        /// Makes the next sync of this file fail, on this thread.
+        static REFUSE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    /// Called in front of every sync.
+    pub(super) fn syncing(path: &Path) -> io::Result<()> {
+        SYNCED.with_borrow_mut(|synced| synced.push(path.to_path_buf()));
+        match REFUSE.get() {
+            Some(name) if path.file_name().is_some_and(|file| file == name) => {
+                REFUSE.set(None);
+                Err(io::Error::other("sync refused by the test"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// An empty directory of the test's own, resolved, as journal paths are.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cfrgl-journal-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        fs::canonicalize(dir).unwrap()
+    }
+
+    fn number_of(line: &[u8]) -> Option<u64> {
+        serde_json::from_slice::<serde_json::Value>(line).ok()?["seq"].as_u64()
+    }
+
+    fn append_numbered(journal: &Journal) -> Result<u64> {
+        journal.lock()?.append_numbered(number_of, |seq| {
+            Ok::<_, Error>(format!(r#"{{"seq":{seq}}}"#))
+        })
     }
 
     #[test]
     fn a_line_whose_sync_fails_is_cut_off_and_its_number_stays_used() {
-        let dir = std::env::temp_dir().join(format!("cfrgl-journal-sync-{}", std::process::id()));
+        let dir = scratch("refused");
         let journal = Journal::state(dir.join("journal.jsonl"));
-        let number_of =
-            |line: &[u8]| serde_json::from_slice::<serde_json::Value>(line).ok()?["seq"].as_u64();
-        let append = || {
-            journal.lock()?.append_numbered(number_of, |seq| {
-                Ok::<_, Error>(format!(r#"{{"seq":{seq}}}"#))
-            })
-        };
-        assert_eq!(append().unwrap(), 1);
+        assert_eq!(append_numbered(&journal).unwrap(), 1);
 
-        SYNC_FAILS.set(true);
-        let refused = append().unwrap_err().to_string();
+        REFUSE.set(Some("journal.jsonl"));
+        let refused = append_numbered(&journal).unwrap_err().to_string();
         assert!(refused.starts_with("append to "), "{refused}");
-        assert!(!SYNC_FAILS.get(), "the sync was not reached");
+        assert!(REFUSE.get().is_none(), "the sync was not reached");
         assert_eq!(fs::read(journal.path()).unwrap(), b"{\"seq\":1}\n");
 
-        assert_eq!(append().unwrap(), 3, "2 was on the file for a moment");
+        assert_eq!(
+            append_numbered(&journal).unwrap(),
+            3,
+            "2 was on the file for a moment"
+        );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_journal_syncs_what_it_writes_and_a_log_journal_only_what_it_moves_aside() {
+        let dir = scratch("synced");
+        let path = dir.join("new/journal.jsonl");
+        // What was synced since the last call, below the test's directory, which is "" itself.
+        let synced = || -> Vec<String> {
+            SYNCED
+                .take()
+                .iter()
+                .map(|path| path.strip_prefix(&dir).unwrap().display().to_string())
+                .collect()
+        };
+        let cut_short = |path: &Path| {
+            let mut file = open_to_append(path).unwrap();
+            file.write_all(br#"{"seq""#).unwrap();
+        };
+        let state = Journal::state(&path).on_warning(|_| {});
+        let log = Journal::log(&path).on_warning(|_| {});
+        let append = br#"{"n":0}"#;
+
+        append_numbered(&state).unwrap();
+        assert_eq!(
+            synced(),
+            [
+                "",                          // the name of the new directory
+                "new/journal.jsonl.seq.tmp", // the number
+                "new",                       // its name, `.seq`
+                "new/journal.jsonl",         // the line
+                "new",                       // the name of the new journal
+            ]
+        );
+        state.append(append).unwrap();
+        assert_eq!(synced(), ["new/journal.jsonl"]);
+
+        cut_short(&path);
+        state.append(append).unwrap();
+        assert_eq!(
+            synced(),
+            [
+                "new/journal.jsonl.torn", // the copy
+                "new",                    // the name of the new file
+                "new/journal.jsonl",      // the cut
+                "new/journal.jsonl",      // the line
+            ]
+        );
+
+        assert!(state.lock().unwrap().rotate_to(dir.join("old")).unwrap());
+        assert_eq!(synced(), ["", "new"]);
+
+        log.append(append).unwrap();
+        append_numbered(&log).unwrap();
+        assert!(log.lock().unwrap().rotate_to(dir.join("older")).unwrap());
+        assert_eq!(synced(), [""; 0]);
+        log.append(append).unwrap();
+        cut_short(&path);
+        log.append(append).unwrap();
+        assert_eq!(synced(), ["new/journal.jsonl.torn", "new/journal.jsonl"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_is_over_when_it_is_dropped_though_its_lock_file_is_open_elsewhere() {
+        let dir = scratch("forked");
+        let journal = Journal::state(dir.join("journal.jsonl")).lock_limit(Duration::ZERO);
+        let turn = journal.lock().unwrap();
+        // As in a child forked during the turn that has not run its program yet.
+        let elsewhere = turn._lock.0.try_clone().unwrap();
+        assert!(matches!(journal.lock(), Err(Error::Busy { .. })));
+        drop(turn);
+        drop(journal.lock().expect("the turn is over"));
+        drop(elsewhere);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_wait_that_a_signal_cut_short_is_taken_up_again() {
+        let mut tries = 0;
+        uninterrupted(|| {
+            tries += 1;
+            match tries {
+                1 | 2 => Err(ErrorKind::Interrupted.into()),
+                _ => Ok(()),
+            }
+        })
+        .unwrap();
+        assert_eq!(tries, 3);
+        let other = uninterrupted(|| Err(ErrorKind::Unsupported.into())).unwrap_err();
+        assert_eq!(other.kind(), ErrorKind::Unsupported);
     }
 }
