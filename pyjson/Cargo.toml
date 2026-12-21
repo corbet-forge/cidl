@@ -1,9 +1,10 @@
 [package]
 name = "pyjson"
 version = "0.1.0"
-license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
-edition = "2021"
+license.workspace = true
+edition.workspace = true
 publish = false
+repository.workspace = true
 description = "JSON text exactly as Python's json.dumps(indent=n, ensure_ascii=False) writes it, and Python's str() and truthiness of a JSON value"
 
 [lib]
@@ -12,11 +13,5 @@ path = "src/lib.rs"
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 
-[lints.rust]
-unsafe_code = "forbid"
-unused_must_use = "deny"
-
-[lints.clippy]
-dbg_macro = "deny"
-todo = "deny"
-unimplemented = "deny"
+[lints]
+workspace = true

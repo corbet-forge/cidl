@@ -101,3 +101,113 @@ pub fn glob(pattern: &str, text: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_command_accepts_valid_argv() {
+        assert!(validate_command(&["prog".to_string()]).is_ok());
+        assert!(validate_command(&["prog".to_string(), "arg".to_string()]).is_ok());
+    }
+
+    #[test]
+    fn validate_command_rejects_empty_slice() {
+        assert!(validate_command(&[]).is_err());
+    }
+
+    #[test]
+    fn validate_command_rejects_empty_executable() {
+        assert!(validate_command(&[String::new()]).is_err());
+        assert!(validate_command(&[String::new(), "arg".to_string()]).is_err());
+    }
+
+    #[test]
+    fn validate_command_rejects_nul_bytes() {
+        assert!(validate_command(&["pro\0g".to_string()]).is_err());
+        assert!(validate_command(&["prog".to_string(), "a\0b".to_string()]).is_err());
+    }
+
+    #[test]
+    fn canonical_repository_accepted_forms() {
+        let cases = [
+            ("https://Example.COM/Org/Repo.git", "example.com/Org/Repo"),
+            ("http://Example.COM/Org/Repo/", "example.com/Org/Repo"),
+            (
+                "https://Example.COM/Org/Sub/Repo.git/",
+                "example.com/Org/Sub/Repo",
+            ),
+            ("ssh://git@Example.COM/Org/Repo.git", "example.com/Org/Repo"),
+            ("git@Example.COM:Org/Repo.git", "example.com/Org/Repo"),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(canonical_repository(url).unwrap(), expected, "for {url}");
+        }
+    }
+
+    #[test]
+    fn canonical_repository_refused_forms() {
+        let cases = [
+            "ftp://host/org/repo",
+            "host/org/repo",
+            "https://user:pass@example.com/org/repo",
+            "https://example.com/org",
+            "https://example.com/org/../repo",
+            "https://example.com/./org/repo",
+            "https://example.com//org/repo",
+            "https://example.com/or g/repo",
+            "https://example.com/org/repo?rev=1",
+            "https://example.com/org/repo#frag",
+        ];
+        for url in cases {
+            assert!(canonical_repository(url).is_err(), "for {url}");
+        }
+    }
+
+    #[test]
+    fn glob_exact_match_without_star() {
+        assert!(glob("abc", "abc"));
+        assert!(glob("", ""));
+        assert!(!glob("abc", "abd"));
+        assert!(!glob("abc", "ab"));
+        assert!(!glob("abc", "abcd"));
+    }
+
+    #[test]
+    fn glob_single_star() {
+        assert!(glob("*bc", "abc"));
+        assert!(glob("ab*", "abx"));
+        assert!(glob("a*c", "abc"));
+        assert!(glob("a*c", "ac"));
+        assert!(glob("ab*", "ab"));
+        assert!(glob("*", "anything"));
+        assert!(glob("*", ""));
+        assert!(!glob("*bc", "abx"));
+        assert!(!glob("ab*", "xab"));
+        assert!(!glob("a*c", "ab"));
+    }
+
+    #[test]
+    fn glob_multiple_stars_match_in_order() {
+        assert!(glob("a*b*c", "axbyc"));
+        assert!(glob("a*b*c", "abc"));
+        assert!(glob("*a*b*", "xaybz"));
+        assert!(!glob("a*b*c", "axc"));
+        assert!(!glob("a*b*c", "acb"));
+        assert!(!glob("*a*b*", "xbyaz"));
+    }
+
+    #[test]
+    fn glob_overlap_guard() {
+        assert!(!glob("ab*bc", "abc"));
+        assert!(glob("ab*bc", "abbc"));
+        assert!(glob("ab*bc", "abxbc"));
+    }
+
+    #[test]
+    fn failure_formats_message_via_display() {
+        assert_eq!(failure("boom").to_string(), "boom");
+        assert_eq!(failure(String::from("other")).to_string(), "other");
+    }
+}
