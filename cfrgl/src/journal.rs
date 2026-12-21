@@ -490,9 +490,10 @@ impl Locked<'_> {
     ///
     /// The next number is what `<journal>.seq` says or one past the last numbered line, whichever is larger, and 1 when
     /// neither says anything, so it goes on after a rotation and after a lost `.seq`. It is noted in `.seq` before the line
-    /// is written: no number is given twice, and a failed or killed append leaves a gap. Two things end that: `.seq` removed
-    /// while the journal holds no numbered line (after a rotation) starts the numbers again, and a log journal can lose line
-    /// and number together in a power cut.
+    /// is written and never taken back: no number is given twice, and a failed or killed append leaves a gap, also when the
+    /// whole line was written and only its sync failed (somebody may have seen it). That rests on `.seq`: without it, or with
+    /// it damaged, numbering goes on from the last numbered line that is left, so the number of a failed append, and after a
+    /// rotation any number, can come again. A log journal can lose line and number together in a power cut.
     pub fn append_numbered<L: AsRef<[u8]>, E: fmt::Display>(
         &mut self,
         number_of: impl Fn(&[u8]) -> Option<u64>,
@@ -605,7 +606,7 @@ impl Locked<'_> {
             .file
             .write_all(&framed(ready.open, line))
             .and_then(|()| match synced {
-                true => ready.file.sync_data(),
+                true => sync_line(&ready.file),
                 false => Ok(()),
             })
             // The first line of a file: the name must be on the disk as well.
@@ -677,6 +678,15 @@ fn open_to_append(path: &Path) -> io::Result<File> {
         .append(true)
         .create(true)
         .open(path)
+}
+
+/// The sync of an appended line.
+fn sync_line(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::SYNC_FAILS.take() {
+        return Err(io::Error::other("sync refused by the test"));
+    }
+    file.sync_data()
 }
 
 /// Cut a file to `length`, through a handle of its own: one opened to append may not shorten on every system.
@@ -806,4 +816,38 @@ fn sync_parent(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn sync_parent(_: &Path) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Makes the next sync of an appended line fail, on this thread.
+        pub(super) static SYNC_FAILS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn a_line_whose_sync_fails_is_cut_off_and_its_number_stays_used() {
+        let dir = std::env::temp_dir().join(format!("cfrgl-journal-sync-{}", std::process::id()));
+        let journal = Journal::state(dir.join("journal.jsonl"));
+        let number_of =
+            |line: &[u8]| serde_json::from_slice::<serde_json::Value>(line).ok()?["seq"].as_u64();
+        let append = || {
+            journal.lock()?.append_numbered(number_of, |seq| {
+                Ok::<_, Error>(format!(r#"{{"seq":{seq}}}"#))
+            })
+        };
+        assert_eq!(append().unwrap(), 1);
+
+        SYNC_FAILS.set(true);
+        let refused = append().unwrap_err().to_string();
+        assert!(refused.starts_with("append to "), "{refused}");
+        assert!(!SYNC_FAILS.get(), "the sync was not reached");
+        assert_eq!(fs::read(journal.path()).unwrap(), b"{\"seq\":1}\n");
+
+        assert_eq!(append().unwrap(), 3, "2 was on the file for a moment");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

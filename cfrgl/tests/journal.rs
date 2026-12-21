@@ -233,10 +233,12 @@ fn limit_file_size(size: u64, refused: bool) {
     setrlimit(Resource::RLIMIT_FSIZE, size, size).unwrap();
 }
 
+/// Killed at the size limit, and without a core dump.
 #[cfg(unix)]
 fn killed_for_size(output: &Output) -> bool {
     use std::os::unix::process::ExitStatusExt as _;
     output.status.signal() == Some(nix::sys::signal::Signal::SIGXFSZ as i32)
+        && !output.status.core_dumped()
 }
 
 /// A journal with the line of `a`, and the line of `b` as an append would write it.
