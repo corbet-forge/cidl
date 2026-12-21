@@ -212,6 +212,8 @@ fn print(warning: &Warning<'_>) {
 pub struct Contents<T> {
     /// What the parser made of each whole line, in file order; blank lines are left out.
     pub records: Vec<T>,
+    /// The line number of each record, so that records and damaged lines can be put back in order.
+    pub lines: Vec<usize>,
     /// The whole lines the parser refused.
     pub damaged: Vec<Damaged>,
     /// The length of an unfinished last line that was left out, or 0.
@@ -402,6 +404,7 @@ impl Journal {
         };
         let mut contents = Contents {
             records: Vec::new(),
+            lines: Vec::new(),
             damaged: Vec::new(),
             unfinished: 0,
             path: self.path.clone(),
@@ -419,7 +422,10 @@ impl Journal {
                 continue;
             }
             match parse(text) {
-                Ok(record) => contents.records.push(record),
+                Ok(record) => {
+                    contents.records.push(record);
+                    contents.lines.push(index + 1);
+                }
                 Err(error) => {
                     let damaged = Damaged {
                         line: index + 1,

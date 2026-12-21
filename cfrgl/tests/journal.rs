@@ -562,6 +562,7 @@ fn a_damaged_line_is_named_and_the_others_are_read() {
 
     let read = log.read(object).unwrap();
     assert_eq!(read.records.len(), 2);
+    assert_eq!(read.lines, [1, 5]);
     assert_eq!(
         read.damaged.iter().map(|d| d.line).collect::<Vec<_>>(),
         [3, 4]
