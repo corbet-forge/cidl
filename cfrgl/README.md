@@ -4,6 +4,8 @@ Small shared parts of the cfrg tools, usable on their own:
 
 - `journal`: append-only journals of lines (JSON lines, or any other record that fits on one line), written by several
   processes at once.
+- `leaf` (unix): read a credential from a unit's credentials directory, in a named trimming and mode-checking rule; the
+  value is a `Secret` that is never printed.
 - `process` (a feature, on by default): run a command with an explicit environment and a deadline, owning its whole
   process group.
 - `hmac` (a feature, on by default): HMAC-SHA256, constant-time comparison, webhook signature checks.

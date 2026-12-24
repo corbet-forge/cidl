@@ -1,6 +1,6 @@
 //! cfrgl: the shared primitives of cfrg: the error and result types, the explicit environment, the one
-//! interruption flag, bounded command execution (`process`), append-only journals of lines (`journal`) and the source
-//! revision this build carries.
+//! interruption flag, bounded command execution (`process`), append-only journals of lines (`journal`), the reader of a
+//! unit's credentials directory (`leaf`, unix) and the source revision this build carries.
 //!
 //! `process` and `hmac` are features, on by default, and carry the dependencies beyond serde_json.
 
@@ -18,6 +18,8 @@ pub type Environment = BTreeMap<OsString, OsString>;
 #[cfg(feature = "hmac")]
 pub mod hmac;
 pub mod journal;
+#[cfg(unix)]
+pub mod leaf;
 #[cfg(feature = "process")]
 pub mod process;
 

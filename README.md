@@ -13,7 +13,7 @@ The packages are the members of one Cargo workspace, each in a directory of its 
 |---|---|---|
 | `pyjson` | library | JSON text exactly as Python's `json.dumps` writes it (`indent`, `sort_keys`, `ensure_ascii`, float `repr`), so a file written by a former Python tool and by its port are the same bytes; Python's `str()`, `repr()`, truthiness and `splitlines` of a JSON value |
 | `cliargs` | library | a small option parser: `--name value`, `--name=value`, flags, positional arguments (`-` is one), `--help`; an unknown option or a missing value is an error text |
-| `cfrgl` | library | shared primitives of cfrg: errors, the explicit environment, the interruption flag, bounded command execution (moved here from the cfrg repository), and `journal`: append-only journals of lines |
+| `cfrgl` | library | shared primitives of cfrg: errors, the explicit environment, the interruption flag, bounded command execution (moved here from the cfrg repository), `journal`: append-only journals of lines, and `leaf` (unix): the reader of a unit's credentials directory |
 | `pinfile` | library | the pin files the release tools read: one strict parser (`KEY=VALUE` lines, quoted values, no duplicates, no empty values) and the resolution of an upstream bundle's name from it, shared by cidr and ccid |
 
 `cfrgl::journal` is the one writer and reader of a journal of lines that several processes append to: writers take turns
