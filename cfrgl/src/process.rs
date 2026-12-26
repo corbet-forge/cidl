@@ -22,10 +22,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A command that moves no byte and uses no processor for this long stands still ([`Runner::with_stall_limit`]).
+pub const STALL: Duration = Duration::from_secs(15 * 60);
+
 pub struct Runner {
     pub root: PathBuf,
     pub environment: Environment,
     pub(crate) deadline: Instant,
+    #[cfg(target_os = "linux")]
+    stall: Option<Duration>,
     events_to_stderr: bool,
     suppress_stderr: bool,
     output_in_errors: bool,
@@ -64,6 +69,8 @@ impl Runner {
             root,
             environment,
             deadline,
+            #[cfg(target_os = "linux")]
+            stall: None,
             events_to_stderr: false,
             suppress_stderr: false,
             output_in_errors: false,
@@ -71,6 +78,23 @@ impl Runner {
                 std::env::var("CFRG_COMMAND_EVENTS").ok().as_deref(),
             ),
         })
+    }
+    /// End a command only when it stands still: for `limit` its process group moved no byte and used no processor. The
+    /// total time limit is dropped, a busy command takes as long as it takes. Linux only (it reads `/proc`); elsewhere the
+    /// total limit stays. A connection that sends keepalives is moving bytes and is not ended by this.
+    pub fn with_stall_limit(self, limit: Duration) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let mut runner = self;
+            runner.stall = Some(limit);
+            runner.deadline = Instant::now() + Duration::from_secs(u64::from(u32::MAX));
+            runner
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = limit;
+            self
+        }
     }
     /// Keep machine-readable stdout separate from process timing diagnostics.
     pub fn with_stderr_events(mut self) -> Self {
@@ -227,8 +251,14 @@ impl Runner {
         } else {
             None
         };
+        #[cfg(target_os = "linux")]
+        let mut watch = self.stall.map(|limit| Watch::new(child.0.id(), limit));
         let status = loop {
-            if INTERRUPTED.load(Ordering::SeqCst) || Instant::now() >= self.deadline {
+            #[cfg(target_os = "linux")]
+            let still = watch.as_mut().is_some_and(Watch::stands_still);
+            #[cfg(not(target_os = "linux"))]
+            let still = false;
+            if INTERRUPTED.load(Ordering::SeqCst) || Instant::now() >= self.deadline || still {
                 #[cfg(unix)]
                 {
                     let _ = child.0.signal(15);
@@ -242,6 +272,11 @@ impl Runner {
                 }
                 let _ = child.0.start_kill();
                 let _ = child.0.wait();
+                if still {
+                    return Err(failure(
+                        "Command stood still (no byte moved, no processor used); its owned process group was terminated",
+                    ));
+                }
                 return Err(failure(
                     "Command interrupted or timed out; its owned process group/job was terminated",
                 ));
@@ -306,6 +341,76 @@ impl Runner {
     }
 }
 
+/// Watches one process group for progress.
+#[cfg(target_os = "linux")]
+struct Watch {
+    group: u32,
+    limit: Duration,
+    looked: Instant,
+    moved: Instant,
+    seen: (u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+impl Watch {
+    fn new(group: u32, limit: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            group,
+            limit,
+            looked: now,
+            moved: now,
+            seen: (0, 0),
+        }
+    }
+
+    fn stands_still(&mut self) -> bool {
+        if self.looked.elapsed() < (self.limit / 10).min(Duration::from_secs(5)) {
+            return false;
+        }
+        self.looked = Instant::now();
+        let seen = group_progress(self.group);
+        if seen != self.seen {
+            self.seen = seen;
+            self.moved = self.looked;
+        }
+        self.looked - self.moved >= self.limit
+    }
+}
+
+/// Processor ticks (with those of reaped children) and bytes read and written of every process of `group`. A process whose
+/// `io` cannot be read (ssh forbids tracing) counts by its processor time alone.
+#[cfg(target_os = "linux")]
+fn group_progress(group: u32) -> (u64, u64) {
+    let (mut ticks, mut bytes) = (0u64, 0u64);
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(stat) = std::fs::read_to_string(path.join("stat")) else {
+            continue;
+        };
+        // after the command name in brackets: state ppid pgrp ... utime (12th) stime cutime cstime
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        if fields.len() < 15 || fields[2].parse() != Ok(group) {
+            continue;
+        }
+        ticks += fields[11..15]
+            .iter()
+            .filter_map(|f| f.parse::<u64>().ok())
+            .sum::<u64>();
+        if let Ok(io) = std::fs::read_to_string(path.join("io")) {
+            bytes += io
+                .lines()
+                .filter(|l| l.starts_with("rchar:") || l.starts_with("wchar:"))
+                .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                .sum::<u64>();
+        }
+    }
+    (ticks, bytes)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -313,6 +418,29 @@ mod tests {
     fn run(runner: Runner, script: &str) -> String {
         let argv = ["sh".to_string(), "-c".into(), script.into()];
         runner.run(&argv, true).unwrap_or_else(|e| e.to_string())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_that_stands_still_is_ended_and_a_busy_one_is_not() {
+        let new = || {
+            Runner::new(
+                std::env::temp_dir(),
+                std::env::vars_os().collect(),
+                Duration::from_millis(1),
+            )
+            .unwrap()
+            .with_stderr_events()
+            .with_stall_limit(Duration::from_secs(2))
+        };
+        let still = run(new(), "sleep 60; echo late");
+        assert!(still.starts_with("Command stood still"), "{still}");
+        // longer than the limit, but at work: neither the total limit it was made with nor the stall ends it
+        let busy = run(
+            new(),
+            "end=$(($(date +%s)+5)); while [ $(date +%s) -lt $end ]; do :; done; echo done",
+        );
+        assert_eq!(busy, "done");
     }
 
     #[test]
