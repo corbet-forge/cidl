@@ -344,6 +344,8 @@ impl Runner {
 /// Watches one process group for progress.
 #[cfg(target_os = "linux")]
 struct Watch {
+    /// `/proc`; a test gives a made-up one.
+    proc: PathBuf,
     group: u32,
     limit: Duration,
     looked: Instant,
@@ -356,6 +358,7 @@ impl Watch {
     fn new(group: u32, limit: Duration) -> Self {
         let now = Instant::now();
         Self {
+            proc: PathBuf::from("/proc"),
             group,
             limit,
             looked: now,
@@ -369,7 +372,7 @@ impl Watch {
             return false;
         }
         self.looked = Instant::now();
-        let (seen, runnable) = group_progress(std::path::Path::new("/proc"), self.group);
+        let (seen, runnable) = group_progress(&self.proc, self.group);
         // waiting for a processor is not standing still: on a full machine a busy process can gain no tick for the whole limit
         if runnable || seen != self.seen {
             self.seen = seen;
@@ -514,6 +517,33 @@ mod tests {
             std::fs::write(thread.join("stat"), format!("9 (a) R) {state} 1 7 7")).unwrap();
             assert_eq!(woke(9).1, runnable, "{state}");
         }
+        std::fs::remove_dir_all(&proc).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_watch_takes_a_group_with_a_runnable_task_as_moving() {
+        let proc = std::env::temp_dir().join(format!("cfrgl-watch-{}", std::process::id()));
+        let task = proc.join("8/task/8");
+        std::fs::create_dir_all(&task).unwrap();
+        std::fs::write(
+            proc.join("8/stat"),
+            "8 (a) S 1 7 7 0 -1 0 0 0 0 0 2 3 0 0 20",
+        )
+        .unwrap();
+        let mut watch = Watch::new(7, Duration::from_millis(1));
+        watch.proc = proc.clone();
+        // a look long after the last movement: only what this look finds can say that the group moves
+        let mut still = |state: &str| {
+            std::fs::write(task.join("stat"), format!("8 (a) {state} 1 7 7")).unwrap();
+            let past = Instant::now() - Duration::from_secs(1);
+            (watch.looked, watch.moved) = (past, past);
+            watch.stands_still()
+        };
+        assert!(!still("S"), "the first look finds the counters changed");
+        assert!(still("S"));
+        assert!(!still("R"));
+        assert!(still("D"));
         std::fs::remove_dir_all(&proc).unwrap();
     }
 
