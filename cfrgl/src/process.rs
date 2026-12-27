@@ -79,9 +79,9 @@ impl Runner {
             ),
         })
     }
-    /// End a command only when it stands still: for `limit` its process group moved no byte and used no processor. The
-    /// total time limit is dropped, a busy command takes as long as it takes. Linux only (it reads `/proc`); elsewhere the
-    /// total limit stays. A connection that sends keepalives is at work and is not ended by this.
+    /// End a command only when it stands still: for `limit` its process group moved no byte, used no processor and had no task
+    /// waiting for one. The total time limit is dropped, a busy command takes as long as it takes. Linux only (it reads
+    /// `/proc`); elsewhere the total limit stays. A connection that sends keepalives is at work and is not ended by this.
     pub fn with_stall_limit(self, limit: Duration) -> Self {
         #[cfg(target_os = "linux")]
         {
@@ -369,8 +369,9 @@ impl Watch {
             return false;
         }
         self.looked = Instant::now();
-        let seen = group_progress(std::path::Path::new("/proc"), self.group);
-        if seen != self.seen {
+        let (seen, runnable) = group_progress(std::path::Path::new("/proc"), self.group);
+        // waiting for a processor is not standing still: on a full machine a busy process can gain no tick for the whole limit
+        if runnable || seen != self.seen {
             self.seen = seen;
             self.moved = self.looked;
         }
@@ -380,9 +381,11 @@ impl Watch {
 
 /// Processor ticks (with those of reaped children) and bytes read and written of every process of `group`. A process whose
 /// `io` cannot be read (ssh forbids tracing) counts by its processor time and by how often its tasks gave up the processor:
-/// waking for a keepalive takes less than a tick.
+/// waking for a keepalive takes less than a tick. The second value: some task of the group is running or waiting for a
+/// processor (state `R`; a task waiting for the disk, `D`, is not).
 #[cfg(target_os = "linux")]
-fn group_progress(proc: &std::path::Path, group: u32) -> (u64, u64, u64) {
+fn group_progress(proc: &std::path::Path, group: u32) -> ((u64, u64, u64), bool) {
+    let mut runnable = false;
     let (mut ticks, mut bytes, mut switches) = (0u64, 0u64, 0u64);
     for entry in std::fs::read_dir(proc).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -401,6 +404,7 @@ fn group_progress(proc: &std::path::Path, group: u32) -> (u64, u64, u64) {
             .iter()
             .filter_map(|f| f.parse::<u64>().ok())
             .sum::<u64>();
+        runnable = runnable || has_runnable_task(&path);
         if let Ok(io) = std::fs::read_to_string(path.join("io")) {
             bytes += io
                 .lines()
@@ -411,7 +415,21 @@ fn group_progress(proc: &std::path::Path, group: u32) -> (u64, u64, u64) {
             switches += context_switches(&path);
         }
     }
-    (ticks, bytes, switches)
+    ((ticks, bytes, switches), runnable)
+}
+
+/// Whether some task of the process at `path` is in state `R`: the first field after the command name in its `stat`.
+#[cfg(target_os = "linux")]
+fn has_runnable_task(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path.join("task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("stat")).ok())
+        .any(|stat| {
+            stat.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.split_whitespace().next() == Some("R"))
+        })
 }
 
 /// Voluntary and involuntary context switches of every task of the process at `path` (`/proc/<pid>`).
@@ -483,12 +501,19 @@ mod tests {
             std::fs::write(task.join("status"), status).unwrap();
             group_progress(&proc, 7)
         };
-        assert_eq!(woke(4), (5, 0, 5));
-        assert_eq!(woke(6), (5, 0, 7));
+        assert_eq!(woke(4), ((5, 0, 5), false));
+        assert_eq!(woke(6), ((5, 0, 7), false));
         // where `io` can be read, the bytes count and waking up alone is not progress
         std::fs::write(proc.join("8/io"), "rchar: 10\nwchar: 20\nsyscr: 9\n").unwrap();
-        assert_eq!(woke(8), (5, 30, 0));
-        assert_eq!(woke(9), (5, 30, 0));
+        assert_eq!(woke(8), ((5, 30, 0), false));
+        assert_eq!(woke(9), ((5, 30, 0), false));
+        // any task running or waiting for a processor counts, also one beside the main thread; waiting for the disk does not
+        let thread = proc.join("8/task/9");
+        std::fs::create_dir_all(&thread).unwrap();
+        for (state, runnable) in [("D", false), ("S", false), ("R", true)] {
+            std::fs::write(thread.join("stat"), format!("9 (a) R) {state} 1 7 7")).unwrap();
+            assert_eq!(woke(9).1, runnable, "{state}");
+        }
         std::fs::remove_dir_all(&proc).unwrap();
     }
 
