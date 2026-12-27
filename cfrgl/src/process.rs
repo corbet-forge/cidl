@@ -80,7 +80,7 @@ impl Runner {
         })
     }
     /// End a command only when it stands still: for `limit` its process group moved no byte, used no processor and had no task
-    /// waiting for one. The total time limit is dropped, a busy command takes as long as it takes. Linux only (it reads
+    /// waiting for one at two looks in a row. The total time limit is dropped, a busy command takes as long as it takes. Linux only (it reads
     /// `/proc`); elsewhere the total limit stays. A connection that sends keepalives is at work and is not ended by this.
     pub fn with_stall_limit(self, limit: Duration) -> Self {
         #[cfg(target_os = "linux")]
@@ -351,6 +351,8 @@ struct Watch {
     looked: Instant,
     moved: Instant,
     seen: (u64, u64, u64),
+    /// The tasks that were in state `R` at the last look.
+    runnable: Vec<u32>,
 }
 
 #[cfg(target_os = "linux")]
@@ -364,6 +366,7 @@ impl Watch {
             looked: now,
             moved: now,
             seen: (0, 0, 0),
+            runnable: Vec::new(),
         }
     }
 
@@ -373,8 +376,11 @@ impl Watch {
         }
         self.looked = Instant::now();
         let (seen, runnable) = group_progress(&self.proc, self.group);
-        // waiting for a processor is not standing still: on a full machine a busy process can gain no tick for the whole limit
-        if runnable || seen != self.seen {
+        // waiting for a processor is not standing still: on a full machine a busy process can gain no tick for the whole limit.
+        // The same task has to wait at two looks in a row: a standing group with a small poller is caught in `R` by chance.
+        let waits = runnable.iter().any(|task| self.runnable.contains(task));
+        self.runnable = runnable;
+        if waits || seen != self.seen {
             self.seen = seen;
             self.moved = self.looked;
         }
@@ -384,11 +390,11 @@ impl Watch {
 
 /// Processor ticks (with those of reaped children) and bytes read and written of every process of `group`. A process whose
 /// `io` cannot be read (ssh forbids tracing) counts by its processor time and by how often its tasks gave up the processor:
-/// waking for a keepalive takes less than a tick. The second value: some task of the group is running or waiting for a
+/// waking for a keepalive takes less than a tick. The second value: the tasks of the group that are running or waiting for a
 /// processor (state `R`; a task waiting for the disk, `D`, is not).
 #[cfg(target_os = "linux")]
-fn group_progress(proc: &std::path::Path, group: u32) -> ((u64, u64, u64), bool) {
-    let mut runnable = false;
+fn group_progress(proc: &std::path::Path, group: u32) -> ((u64, u64, u64), Vec<u32>) {
+    let mut runnable = Vec::new();
     let (mut ticks, mut bytes, mut switches) = (0u64, 0u64, 0u64);
     for entry in std::fs::read_dir(proc).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -407,7 +413,7 @@ fn group_progress(proc: &std::path::Path, group: u32) -> ((u64, u64, u64), bool)
             .iter()
             .filter_map(|f| f.parse::<u64>().ok())
             .sum::<u64>();
-        runnable = runnable || has_runnable_task(&path);
+        runnable.extend(runnable_tasks(&path));
         if let Ok(io) = std::fs::read_to_string(path.join("io")) {
             bytes += io
                 .lines()
@@ -421,17 +427,18 @@ fn group_progress(proc: &std::path::Path, group: u32) -> ((u64, u64, u64), bool)
     ((ticks, bytes, switches), runnable)
 }
 
-/// Whether some task of the process at `path` is in state `R`: the first field after the command name in its `stat`.
+/// The tasks of the process at `path` that are in state `R`: the first field after the command name in their `stat`.
 #[cfg(target_os = "linux")]
-fn has_runnable_task(path: &std::path::Path) -> bool {
+fn runnable_tasks(path: &std::path::Path) -> impl Iterator<Item = u32> {
     std::fs::read_dir(path.join("task"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|task| std::fs::read_to_string(task.path().join("stat")).ok())
-        .any(|stat| {
-            stat.rsplit_once(')')
-                .is_some_and(|(_, rest)| rest.split_whitespace().next() == Some("R"))
+        .filter_map(|task| {
+            let stat = std::fs::read_to_string(task.path().join("stat")).ok()?;
+            let (_, rest) = stat.rsplit_once(')')?;
+            (rest.split_whitespace().next() == Some("R"))
+                .then(|| task.file_name().to_str()?.parse().ok())?
         })
 }
 
@@ -504,16 +511,16 @@ mod tests {
             std::fs::write(task.join("status"), status).unwrap();
             group_progress(&proc, 7)
         };
-        assert_eq!(woke(4), ((5, 0, 5), false));
-        assert_eq!(woke(6), ((5, 0, 7), false));
+        assert_eq!(woke(4), ((5, 0, 5), vec![]));
+        assert_eq!(woke(6), ((5, 0, 7), vec![]));
         // where `io` can be read, the bytes count and waking up alone is not progress
         std::fs::write(proc.join("8/io"), "rchar: 10\nwchar: 20\nsyscr: 9\n").unwrap();
-        assert_eq!(woke(8), ((5, 30, 0), false));
-        assert_eq!(woke(9), ((5, 30, 0), false));
+        assert_eq!(woke(8), ((5, 30, 0), vec![]));
+        assert_eq!(woke(9), ((5, 30, 0), vec![]));
         // any task running or waiting for a processor counts, also one beside the main thread; waiting for the disk does not
         let thread = proc.join("8/task/9");
         std::fs::create_dir_all(&thread).unwrap();
-        for (state, runnable) in [("D", false), ("S", false), ("R", true)] {
+        for (state, runnable) in [("D", vec![]), ("S", vec![]), ("R", vec![9])] {
             std::fs::write(thread.join("stat"), format!("9 (a) R) {state} 1 7 7")).unwrap();
             assert_eq!(woke(9).1, runnable, "{state}");
         }
@@ -522,7 +529,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_watch_takes_a_group_with_a_runnable_task_as_moving() {
+    fn the_watch_takes_a_group_as_moving_when_one_task_wants_a_processor_twice() {
         let proc = std::env::temp_dir().join(format!("cfrgl-watch-{}", std::process::id()));
         let task = proc.join("8/task/8");
         std::fs::create_dir_all(&task).unwrap();
@@ -534,16 +541,28 @@ mod tests {
         let mut watch = Watch::new(7, Duration::from_millis(1));
         watch.proc = proc.clone();
         // a look long after the last movement: only what this look finds can say that the group moves
-        let mut still = |state: &str| {
-            std::fs::write(task.join("stat"), format!("8 (a) {state} 1 7 7")).unwrap();
+        let second = proc.join("8/task/9");
+        std::fs::create_dir_all(&second).unwrap();
+        let mut still = |first: &str, other: &str| {
+            std::fs::write(task.join("stat"), format!("8 (a) {first} 1 7 7")).unwrap();
+            std::fs::write(second.join("stat"), format!("9 (a) {other} 1 7 7")).unwrap();
             let past = Instant::now() - Duration::from_secs(1);
             (watch.looked, watch.moved) = (past, past);
             watch.stands_still()
         };
-        assert!(!still("S"), "the first look finds the counters changed");
-        assert!(still("S"));
-        assert!(!still("R"));
-        assert!(still("D"));
+        assert!(
+            !still("S", "S"),
+            "the first look finds the counters changed"
+        );
+        assert!(still("S", "S"));
+        // once is chance, and so are two tasks taking turns
+        assert!(still("R", "S"));
+        assert!(still("S", "R"));
+        // the same task twice
+        assert!(!still("S", "R"));
+        // waiting for the disk is not waiting for a processor
+        assert!(still("D", "S"));
+        assert!(still("D", "S"));
         std::fs::remove_dir_all(&proc).unwrap();
     }
 
