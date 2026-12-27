@@ -369,7 +369,7 @@ impl Watch {
             return false;
         }
         self.looked = Instant::now();
-        let seen = group_progress(self.group);
+        let seen = group_progress(std::path::Path::new("/proc"), self.group);
         if seen != self.seen {
             self.seen = seen;
             self.moved = self.looked;
@@ -382,9 +382,9 @@ impl Watch {
 /// `io` cannot be read (ssh forbids tracing) counts by its processor time and by how often its tasks gave up the processor:
 /// waking for a keepalive takes less than a tick.
 #[cfg(target_os = "linux")]
-fn group_progress(group: u32) -> (u64, u64, u64) {
+fn group_progress(proc: &std::path::Path, group: u32) -> (u64, u64, u64) {
     let (mut ticks, mut bytes, mut switches) = (0u64, 0u64, 0u64);
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(proc).into_iter().flatten().flatten() {
         let path = entry.path();
         let Ok(stat) = std::fs::read_to_string(path.join("stat")) else {
             continue;
@@ -464,51 +464,32 @@ mod tests {
         assert_eq!(busy, "done");
     }
 
+    /// ssh forbids tracing, so its `io` is unreadable for an ordinary user, and waiting for keepalives costs no processor tick. A
+    /// made-up `/proc`, so that the answer does not depend on who runs the test.
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "the child of the next test"]
-    fn waker_for_the_stall_test() {
-        if std::env::var_os("CFRGL_WAKER").is_some() {
-            for _ in 0..80 {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            println!("woke to the end");
-        }
-    }
-
-    /// As ssh does: it forbids tracing, so its `io` is unreadable, and waiting for keepalives costs no processor tick.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_child_that_forbids_tracing_and_only_wakes_up_is_not_standing_still() {
-        let dir = std::env::temp_dir().join(format!("cfrgl-waker-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // an executable nobody may read makes its process untraceable (for root nothing is unreadable)
-        // Copied before the watch starts: copying a freshly built file can wait seconds for the disk. A child copies, so
-        // that no thread of this process holds the file open for writing when it is started.
-        let waker = dir.join("w");
-        let copied = std::process::Command::new("cp")
-            .arg(std::env::current_exe().unwrap())
-            .arg(&waker)
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        std::fs::set_permissions(&waker, std::os::unix::fs::PermissionsExt::from_mode(0o111))
-            .unwrap();
-        let script = format!(
-            "CFRGL_WAKER=1 exec '{}' --exact process::tests::waker_for_the_stall_test --ignored --nocapture",
-            waker.display(),
-        );
-        let runner = Runner::new(
-            std::env::temp_dir(),
-            std::env::vars_os().collect(),
-            Duration::from_secs(60),
+    fn a_process_with_unreadable_io_is_seen_at_work_by_its_context_switches() {
+        let proc = std::env::temp_dir().join(format!("cfrgl-proc-{}", std::process::id()));
+        let task = proc.join("8/task/8");
+        std::fs::create_dir_all(&task).unwrap();
+        std::fs::write(
+            proc.join("8/stat"),
+            "8 (a) b) S 1 7 7 0 -1 0 0 0 0 0 2 3 0 0 20",
         )
-        .unwrap()
-        .with_stderr_events()
-        .with_stall_limit(Duration::from_secs(3));
-        let out = run(runner, &script);
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(out.contains("woke to the end"), "{out}");
+        .unwrap();
+        let woke = |times: u64| {
+            let status =
+                format!("voluntary_ctxt_switches:\t{times}\nnonvoluntary_ctxt_switches:\t1\n");
+            std::fs::write(task.join("status"), status).unwrap();
+            group_progress(&proc, 7)
+        };
+        assert_eq!(woke(4), (5, 0, 5));
+        assert_eq!(woke(6), (5, 0, 7));
+        // where `io` can be read, the bytes count and waking up alone is not progress
+        std::fs::write(proc.join("8/io"), "rchar: 10\nwchar: 20\nsyscr: 9\n").unwrap();
+        assert_eq!(woke(8), (5, 30, 0));
+        assert_eq!(woke(9), (5, 30, 0));
+        std::fs::remove_dir_all(&proc).unwrap();
     }
 
     #[test]
