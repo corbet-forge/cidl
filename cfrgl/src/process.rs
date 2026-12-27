@@ -483,11 +483,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cfrgl-waker-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // an executable nobody may read makes its process untraceable (for root nothing is unreadable)
+        // Copied before the watch starts: copying a freshly built file can wait seconds for the disk. A child copies, so
+        // that no thread of this process holds the file open for writing when it is started.
+        let waker = dir.join("w");
+        let copied = std::process::Command::new("cp")
+            .arg(std::env::current_exe().unwrap())
+            .arg(&waker)
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        std::fs::set_permissions(&waker, std::os::unix::fs::PermissionsExt::from_mode(0o111))
+            .unwrap();
         let script = format!(
-            "cp '{}' '{dir}/w' && chmod 111 '{dir}/w' && CFRGL_WAKER=1 exec '{dir}/w' --exact \
-             process::tests::waker_for_the_stall_test --ignored --nocapture",
-            std::env::current_exe().unwrap().display(),
-            dir = dir.display(),
+            "CFRGL_WAKER=1 exec '{}' --exact process::tests::waker_for_the_stall_test --ignored --nocapture",
+            waker.display(),
         );
         let runner = Runner::new(
             std::env::temp_dir(),
